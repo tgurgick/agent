@@ -1,43 +1,64 @@
+"""MCP tools, A2A between agents, and an ADK agent working together, all in one process.
+
+Needs OPENAI_API_KEY; the ADK part also needs GOOGLE_API_KEY and is skipped without it.
+"""
 import asyncio
 import os
 
+import httpx
 from dotenv import load_dotenv
+from mcp.server import MCPServer
 
-from agent.a2a import A2AAgent, A2AChannel
-from agent.mcp import MCPControl, MCPControlType
+from agent import agent_as_tool
+from agent.a2a import RemoteA2AAgent, build_agent_card, create_a2a_app
+from agent.mcp import MCPToolset
 from agent.openai_agent import OpenAIAgent
 
 load_dotenv()
 
 
-def openai_agent() -> OpenAIAgent:
-    return OpenAIAgent(os.getenv("OPENAI_MODEL", "gpt-4o"), api_key=os.getenv("OPENAI_API_KEY"))
+def openai_agent(system_prompt: str) -> OpenAIAgent:
+    return OpenAIAgent(os.getenv("OPENAI_MODEL", "gpt-4o"), api_key=os.getenv("OPENAI_API_KEY"),
+                       system_prompt=system_prompt)
+
+
+def weather_server() -> MCPServer:
+    server = MCPServer("weather")
+
+    @server.tool()
+    def forecast(city: str) -> str:
+        """Today's forecast for a city."""
+        return f"Sunny and 21°C in {city}"
+
+    return server
 
 
 async def main():
-    channel = A2AChannel("main_channel")
-    agent1 = A2AAgent("agent1", openai_agent(), channel)
-    agent2 = A2AAgent("agent2", openai_agent(), channel)
+    # 1. A weather agent whose tools come from an MCP server.
+    weather = openai_agent("You answer weather questions using your tools.")
+    async with MCPToolset(weather_server()) as toolset:
+        await toolset.register(weather)
 
-    print("Example 1: Plain message (lands in agent2.inbox)")
-    await agent1.send_to_agent("agent2", {"message": "Hello from agent1!"})
-    print(agent2.inbox[-1].content)
+        # 2. Serve it over A2A and reach it through an A2A client (in-process transport).
+        card = build_agent_card(name="Weather", description="Answers weather questions", url="http://weather/")
+        transport = httpx.ASGITransport(app=create_a2a_app(weather, card))
+        async with httpx.AsyncClient(transport=transport, base_url="http://weather") as http:
+            remote_weather = RemoteA2AAgent("http://weather", httpx_client=http)
 
-    print("\nExample 2: Request/response between agents")
-    response = await agent1.request("agent2", "What is the capital of France?", timeout=60)
-    print(response.content)
+            # 3. A planner that delegates to the A2A agent (and to an ADK agent, if configured).
+            planner = openai_agent("You plan trips. Delegate to your tools.")
+            planner.register_tool(agent_as_tool(remote_weather, "weather", "Ask the weather agent"))
+            if os.getenv("GOOGLE_API_KEY"):
+                from google.adk.agents import LlmAgent
 
-    print("\nExample 3: Broadcast (delivered to everyone except the sender)")
-    await agent1.broadcast({"announcement": "Important update for all agents!"})
-    print(agent2.inbox[-1].content)
+                from agent.adk import AdkAgent
 
-    print("\nExample 4: Pause agent2; requests are rejected until it is resumed")
-    await agent1.send_to_agent("agent2", {}, MCPControl(control_type=MCPControlType.PAUSE))
-    try:
-        await agent1.request("agent2", "Are you there?", timeout=60)
-    except RuntimeError as e:
-        print(f"Rejected: {e}")
-    await agent1.send_to_agent("agent2", {}, MCPControl(control_type=MCPControlType.RESUME))
+                guide = AdkAgent(LlmAgent(name="guide", model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+                                          instruction="Suggest one sight to visit, in one sentence."))
+                planner.register_tool(agent_as_tool(guide, "guide", "Ask the Gemini travel guide"))
+
+            response = await planner.generate_response("I'm in Lisbon today. What should I do?")
+            print(response.content)
 
 
 if __name__ == "__main__":

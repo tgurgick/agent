@@ -1,8 +1,9 @@
+import asyncio
 import inspect
 import json
 from abc import ABC, abstractmethod
-from contextlib import aclosing
-from typing import Any, AsyncIterator, Callable, Dict, List, Optional
+from contextlib import AbstractAsyncContextManager, aclosing, asynccontextmanager
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Protocol, runtime_checkable
 
 from pydantic import BaseModel
 
@@ -58,6 +59,36 @@ class MaxToolRoundsExceeded(RuntimeError):
     """Raised when the model keeps requesting tools beyond `max_tool_rounds`."""
 
 
+@runtime_checkable
+class ChatAgent(Protocol):
+    """What the MCP, A2A and ADK integrations need from an agent. Implemented by `BaseAgent`,
+    `agent.adk.AdkAgent` and `agent.a2a.RemoteA2AAgent`."""
+
+    async def generate_response(self, prompt: str, **kwargs) -> AgentResponse: ...
+
+    def stream_response(self, prompt: str, **kwargs) -> AsyncIterator[AgentResponse]: ...
+
+    def conversation(self, context_id: Optional[str] = None) -> AbstractAsyncContextManager[Any]: ...
+
+
+def agent_as_tool(agent: ChatAgent, name: str, description: str) -> Tool:
+    """Wrap an agent as a tool another agent can call; each call is a fresh conversation."""
+    async def ask(prompt: str) -> str:
+        async with agent.conversation():
+            return (await agent.generate_response(prompt)).content
+
+    return Tool(
+        name=name,
+        description=description,
+        parameters={
+            "type": "object",
+            "properties": {"prompt": {"type": "string", "description": "The request for the agent"}},
+            "required": ["prompt"],
+        },
+        function=ask,
+    )
+
+
 class BaseAgent(ABC):
     """Base class for all agents.
 
@@ -74,6 +105,8 @@ class BaseAgent(ABC):
         self.conversation_history: List[Message] = []
         self.tools: Dict[str, Tool] = {}
         self.config = kwargs
+        self._conversations: Dict[str, List[Message]] = {}
+        self._conversation_lock = asyncio.Lock()
 
     def add_message(self, role: str, content: str, metadata: Optional[Dict[str, Any]] = None,
                     tool_calls: Optional[List[ToolCall]] = None,
@@ -94,6 +127,26 @@ class BaseAgent(ABC):
     def clear_history(self) -> None:
         """Clear the conversation history."""
         self.conversation_history = []
+
+    @asynccontextmanager
+    async def conversation(self, context_id: Optional[str] = None) -> AsyncIterator["BaseAgent"]:
+        """Run turns against the history kept for `context_id` (a fresh one when None) instead
+        of `conversation_history`. Turns inside are serialized, so concurrent callers such as
+        A2A or MCP servers do not interleave their conversations."""
+        async with self._conversation_lock:
+            saved = self.conversation_history
+            if context_id is None:
+                self.conversation_history = []
+            else:
+                self.conversation_history = self._conversations.setdefault(context_id, [])
+            try:
+                yield self
+            finally:
+                self.conversation_history = saved
+
+    def forget_conversation(self, context_id: str) -> None:
+        """Drop the history kept for `context_id`."""
+        self._conversations.pop(context_id, None)
 
     async def _execute_tool_call(self, tool_call: ToolCall) -> ToolResult:
         """Execute a tool call and return the result. Errors are returned to the model, not raised."""
