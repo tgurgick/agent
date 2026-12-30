@@ -57,7 +57,6 @@ async def test_stopping_stream_early_closes_event_stream():
         {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"text": "a"}}},
         {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"text": "b"}}},
     ])
-    del events.aclose
     client = MagicMock()
     client.converse_stream.return_value = {"stream": events}
     agent = BedrockAgent("meta.llama-test", client=client)

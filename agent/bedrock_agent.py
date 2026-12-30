@@ -4,7 +4,7 @@ from typing import Any, AsyncIterator, Dict, List
 import boto3
 from botocore.config import Config
 
-from .base import AgentResponse, BaseAgent, ToolCall, close_stream, parse_tool_arguments
+from .base import AgentResponse, BaseAgent, ToolCall, parse_tool_arguments
 
 _END = object()
 
@@ -104,7 +104,8 @@ class BedrockAgent(BaseAgent):
                     elif "toolUse" in delta:
                         pending[block["contentBlockIndex"]]["arguments"] += delta["toolUse"].get("input", "")
         finally:
-            await close_stream(response["stream"])
+            # The blocking close runs in a thread, like the reads, so it cannot stall the event loop.
+            await asyncio.to_thread(response["stream"].close)
         if pending:
             yield AgentResponse(
                 content="",
