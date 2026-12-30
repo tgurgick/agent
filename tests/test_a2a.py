@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 
 from agent.a2a import A2AAgent, A2AChannel, A2AMessage
@@ -55,3 +57,18 @@ def test_mcp_message_round_trips_through_json():
 
     assert isinstance(restored.mcp_message, MCPRequest)
     assert restored.mcp_message.id == message.mcp_message.id
+
+
+async def test_request_timeout_covers_receiver_generation():
+    class SlowAgent(ScriptedAgent):
+        async def _complete(self, **kwargs):
+            await asyncio.sleep(5)
+            return AgentResponse(content="late")
+
+    channel = A2AChannel("c")
+    asker = A2AAgent("asker", ScriptedAgent([]), channel)
+    A2AAgent("slow", SlowAgent([]), channel)
+
+    with pytest.raises(asyncio.TimeoutError):
+        await asker.request("slow", "hi", timeout=0.05)
+    assert asker._pending == {}

@@ -134,9 +134,13 @@ class A2AAgent:
         request = MCPRequest(content={"prompt": prompt, "params": params}, model_id=receiver_id)
         future = asyncio.get_running_loop().create_future()
         self._pending[request.id] = future
-        try:
+
+        async def send_and_wait() -> AnyMCPMessage:
             await self.send_to_agent(receiver_id, {"prompt": prompt}, mcp_message=request)
-            reply = await asyncio.wait_for(future, timeout)
+            return await future
+
+        try:
+            reply = await asyncio.wait_for(send_and_wait(), timeout)
         finally:
             self._pending.pop(request.id, None)
         if isinstance(reply, MCPError):
