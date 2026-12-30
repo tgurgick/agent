@@ -105,7 +105,9 @@ class BedrockAgent(BaseAgent):
                         pending[block["contentBlockIndex"]]["arguments"] += delta["toolUse"].get("input", "")
         finally:
             # The blocking close runs in a thread, like the reads, so it cannot stall the event loop.
-            await asyncio.to_thread(response["stream"].close)
+            close = getattr(response["stream"], "close", None)
+            if close is not None:
+                await asyncio.to_thread(close)
         if pending:
             yield AgentResponse(
                 content="",
