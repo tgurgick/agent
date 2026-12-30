@@ -14,6 +14,11 @@ def weather_server() -> MCPServer:
         """Forecast for a city"""
         return f"sunny in {city}"
 
+    @server.tool(name="files.read")
+    def read_file(path: str) -> str:
+        """Read a file"""
+        return f"contents of {path}"
+
     @server.tool()
     def broken() -> str:
         """Always fails"""
@@ -34,10 +39,17 @@ async def test_toolset_registers_server_tools_and_agent_calls_them():
         assert toolset.client.protocol_version == "2026-07-28"
         response = await agent.generate_response("Weather in Oslo?")
 
-    assert sorted(t.name for t in tools) == ["wx_broken", "wx_forecast"]
+    assert sorted(t.name for t in tools) == ["wx_broken", "wx_files_read", "wx_forecast"]
     assert agent.tools["wx_forecast"].parameters["required"] == ["city"]
     assert response.content == "It is sunny."
     assert agent.conversation_history[2].tool_results[0].content == "sunny in Oslo"
+
+
+async def test_dotted_tool_name_is_made_provider_safe_and_still_calls_server():
+    async with MCPToolset(weather_server(), tool_filter=lambda name: name == "files.read") as toolset:
+        [tool] = await toolset.list_tools()
+        assert tool.name == "files_read"
+        assert await tool.function(path="a.txt") == "contents of a.txt"
 
 
 async def test_tool_error_is_reported_to_model():

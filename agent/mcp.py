@@ -4,6 +4,7 @@
 publishes an agent as an MCP server. Requires the `mcp` extra: `pip install "agent[mcp]"`.
 """
 import json
+import re
 from contextlib import AsyncExitStack
 from typing import Any, Callable, List, Optional
 
@@ -107,7 +108,8 @@ class MCPToolset:
             return text
 
         return Tool(
-            name=self.prefix + name,
+            # Providers accept tool names matching ^[A-Za-z0-9_-]{1,64}$; MCP also allows dots.
+            name=re.sub(r"[^A-Za-z0-9_-]", "_", self.prefix + name)[:64],
             description=mcp_tool.description or mcp_tool.title or name,
             parameters=mcp_tool.input_schema,
             function=call,
