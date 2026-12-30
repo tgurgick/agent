@@ -18,6 +18,10 @@ from google.genai import types
 from .base import AgentResponse
 
 
+class AdkError(RuntimeError):
+    """ADK reported that the model produced no answer, e.g. it was blocked or cut off."""
+
+
 class AdkAgent:
     """An ADK agent with the same interface as this package's agents.
 
@@ -70,6 +74,8 @@ class AdkAgent:
         streamed = False
         async with aclosing(events) as events:
             async for event in events:
+                if event.error_code:
+                    raise AdkError(f"{event.error_code}: {event.error_message or 'no answer'}")
                 parts = event.content.parts if event.content and event.content.parts else []
                 text = "".join(p.text for p in parts if p.text and not p.thought)
                 if event.partial:

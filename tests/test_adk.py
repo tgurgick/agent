@@ -1,4 +1,5 @@
 import httpx
+import pytest
 from a2a.client import ClientConfig, ClientFactory
 from google.adk.a2a.utils.agent_to_a2a import to_a2a
 from google.adk.agents import LlmAgent
@@ -8,7 +9,7 @@ from google.adk.models.llm_response import LlmResponse
 from google.genai import types
 
 from agent.a2a import RemoteA2AAgent, build_agent_card, create_a2a_app
-from agent.adk import AdkAgent
+from agent.adk import AdkAgent, AdkError
 from agent.base import AgentResponse
 from tests.conftest import ScriptedAgent
 
@@ -45,6 +46,20 @@ async def test_adk_agent_streams_without_duplicating_final_event():
     assert fresh.content == "echo new (1 user turns)"
     sessions = await agent.runner.session_service.list_sessions(app_name="echo_agent", user_id="user")
     assert [s.id for s in sessions.sessions] == [agent.session_id]
+
+
+class BlockedLlm(BaseLlm):
+    model: str = "blocked"
+
+    async def generate_content_async(self, llm_request, stream=False):
+        yield LlmResponse(error_code="SAFETY", error_message="Response blocked")
+
+
+async def test_adk_error_is_raised():
+    agent = AdkAgent(LlmAgent(name="blocked_agent", model=BlockedLlm()))
+
+    with pytest.raises(AdkError, match="SAFETY: Response blocked"):
+        await agent.generate_response("hi")
 
 
 async def test_our_client_calls_adk_agent_served_with_to_a2a():
