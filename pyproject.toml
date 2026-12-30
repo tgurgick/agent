@@ -17,7 +17,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.5"]
+mcp = ["mcp>=2.3,<3"]
+a2a = ["a2a-sdk[http-server]>=1.4,<2", "httpx>=0.27"]
+adk = ["google-adk[a2a]>=2.11,<3"]
+all = ["agent[mcp,a2a,adk]"]
+dev = ["agent[all]", "pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.5"]
 
 [tool.setuptools]
 packages = ["agent"]
@@ -27,6 +31,7 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 pythonpath = ["."]
+filterwarnings = ["ignore:\\[EXPERIMENTAL\\]:UserWarning"]
 
 [tool.ruff]
 line-length = 110

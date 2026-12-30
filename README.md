@@ -9,21 +9,25 @@ A flexible and extensible framework for working with various language models. Cu
 - Streaming responses
 - Async/await support
 - Easy to extend for new models
-- Model Control Protocol (MCP) for standardized model communication
-- Agent-to-Agent (A2A) communication capabilities
+- Model Context Protocol (MCP) tools and servers via the official `mcp` SDK
+- Agent2Agent (A2A) servers and clients via the official `a2a-sdk`
+- Google Agent Development Kit (ADK) agents and A2A interop
 
 ## Installation
 
 1. Clone the repository
 2. Install the package (Python 3.10+):
 ```bash
-pip install -e .            # or: pip install -e ".[dev]" for tests and linting
+pip install -e .            # core providers only
+pip install -e ".[all]"     # plus MCP, A2A and ADK (or pick: ".[mcp]", ".[a2a]", ".[adk]")
+pip install -e ".[dev]"     # everything plus tests and linting
 ```
 
 3. Create a `.env` file with your API keys:
 ```
 OPENAI_API_KEY=your_openai_api_key
 ANTHROPIC_API_KEY=your_anthropic_api_key
+GOOGLE_API_KEY=your_gemini_api_key  # for ADK agents on Gemini
 AWS_REGION=your_aws_region  # e.g., us-east-1
 ```
 
@@ -81,101 +85,77 @@ Uses the Bedrock Converse API, so tool calling and streaming work the same way f
 
 ## Advanced Features
 
-### Model Control Protocol (MCP)
+### Model Context Protocol (MCP)
 
-Note: this is the framework's own message format and is unrelated to Anthropic's Model Context Protocol.
+Uses the official [`mcp`](https://pypi.org/project/mcp/) SDK and the 2026-07-28 MCP specification
+(older servers are negotiated automatically). Install with `pip install -e ".[mcp]"`.
 
-MCP provides a standardized way for models to communicate with each other and with external systems. It defines several message types:
+Load the tools of any MCP server (Streamable HTTP URL, `StdioServerParameters`, or an in-process
+`MCPServer`) into an agent:
 
-1. **Request Messages** (`MCPRequest`):
-   - Used to send prompts or tasks to models
-   - Includes request ID for tracking
-   - Supports session management
-   ```python
-   request = MCPRequest(
-       content={"prompt": "Your prompt here"},
-       model_id="target_model",
-       session_id="optional_session_id"
-   )
-   ```
+```python
+from agent.mcp import MCPToolset
 
-2. **Response Messages** (`MCPResponse`):
-   - Contains model responses
-   - Links back to original request
-   - Includes metadata about the response
-   ```python
-   response = MCPResponse(
-       content={"response": "Model's answer"},
-       request_id="original_request_id",
-       model_id="responding_model"
-   )
-   ```
+async with MCPToolset("http://localhost:8000/mcp", prefix="docs_") as toolset:
+    await toolset.register(agent)        # tools stay usable while the toolset is open
+    print((await agent.generate_response("Summarize the README")).content)
+```
 
-3. **Control Messages** (`MCPControl`):
-   - Manages model behavior
-   - Supports operations: START, STOP, PAUSE, RESUME, RESET
-   ```python
-   control = MCPControl(
-       control_type=MCPControlType.PAUSE,
-       content={"reason": "System maintenance"}
-   )
-   ```
+Publish an agent as an MCP server with a single `ask(prompt)` tool:
 
-4. **Error Messages** (`MCPError`):
-   - Handles error reporting
-   - Includes error codes and messages
-   - Links to original request if applicable
+```python
+from agent.mcp import create_mcp_server
 
-### Agent-to-Agent (A2A) Communication
+server = create_mcp_server(agent, "research")
+server.run("streamable-http")            # or server.run("stdio")
+```
 
-A2A enables direct communication between agents through a channel-based system:
+### Agent2Agent (A2A)
 
-1. **Communication Channel** (`A2AChannel`):
-   - Manages agent registration
-   - Handles message routing
-   - Supports broadcast messaging
-   ```python
-   channel = A2AChannel("main_channel")
-   ```
+Uses the official [`a2a-sdk`](https://pypi.org/project/a2a-sdk/) and the A2A 1.0 specification.
+Install with `pip install -e ".[a2a]"`.
 
-2. **A2A-Enabled Agents** (`A2AAgent`):
-   - Extends base agents with communication capabilities
-   - Handles incoming messages
-   - Supports direct and broadcast messaging
-   ```python
-   agent = A2AAgent(
-       agent_id="agent1",
-       agent=OpenAIAgent("gpt-4o"),  # any BaseAgent
-       channel=channel
-   )
-   ```
+Serve any agent as an A2A server. It publishes an Agent Card at `/.well-known/agent-card.json`,
+streams answers as task artifacts, and keeps one conversation per A2A context:
 
-3. **Message Types** (`A2AMessage`):
-   - Structured message format
-   - Supports MCP message embedding
-   - Includes metadata and routing information
+```python
+import uvicorn
+from agent.a2a import build_agent_card, create_a2a_app
 
-4. **Communication Patterns**:
-   - Direct messaging between agents
-   - Broadcast to all agents
-   - MCP message handling
-   ```python
-   # Direct message
-   await agent1.send_to_agent(
-       "agent2",
-       {"message": "Hello!"}
-   )
-   
-   # Broadcast (not delivered back to the sender)
-   await agent1.broadcast(
-       {"announcement": "Important update!"}
-   )
+card = build_agent_card(name="Geo", description="Answers geography questions", url="http://localhost:9000/")
+uvicorn.run(create_a2a_app(agent, card), port=9000)
+```
 
-   # Ask another agent and wait for its answer
-   response = await agent1.request("agent2", "What is the capital of France?", timeout=60)
-   ```
-   Plain messages land in the receiver's `inbox`. `MCPControl` messages pause/resume/stop/start
-   an agent (requests are answered with an `MCPError` while paused or stopped) or reset its history.
+Call a remote A2A agent with the same interface as a local one, or give it to another agent as a tool:
+
+```python
+from agent import agent_as_tool
+from agent.a2a import RemoteA2AAgent
+
+async with RemoteA2AAgent("http://localhost:9000") as geo:
+    print((await geo.generate_response("Capital of France?")).content)
+    planner.register_tool(agent_as_tool(geo, "geo", "Ask the geography agent"))
+```
+
+Agents in one process can talk over A2A without a network by passing
+`httpx.AsyncClient(transport=httpx.ASGITransport(app=app))` as `httpx_client`.
+
+### Google Agent Development Kit (ADK)
+
+Install with `pip install -e ".[adk]"`. `AdkAgent` runs an ADK agent behind the same interface,
+so it can be served over A2A or MCP and used as a tool:
+
+```python
+from google.adk.agents import LlmAgent
+from agent.adk import AdkAgent
+
+gemini = AdkAgent(LlmAgent(name="helper", model="gemini-2.5-flash", instruction="Be brief."))
+print((await gemini.generate_response("Hello")).content)
+```
+
+ADK and this package interoperate over A2A in both directions: serve an ADK agent with ADK's
+`to_a2a(...)` and call it with `RemoteA2AAgent`, or serve one of our agents with `create_a2a_app`
+and call it from ADK with `RemoteA2aAgent(name=..., agent_card=card_or_url)`.
 
 ### Tool Calling
 
