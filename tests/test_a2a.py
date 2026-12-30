@@ -1,5 +1,16 @@
 import httpx
 import pytest
+from a2a.helpers import new_text_message, new_text_part
+from a2a.types import (
+    Artifact,
+    Role,
+    StreamResponse,
+    Task,
+    TaskArtifactUpdateEvent,
+    TaskState,
+    TaskStatus,
+    TaskStatusUpdateEvent,
+)
 
 from agent.a2a import A2AError, RemoteA2AAgent, build_agent_card, create_a2a_app
 from agent.base import AgentResponse, ToolCall, agent_as_tool
@@ -66,3 +77,51 @@ async def test_remote_agent_as_tool():
         await local.generate_response("Ask geo")
 
     assert local.conversation_history[2].tool_results[0].content == "Paris "
+
+
+class FakeClient:
+    def __init__(self, *events):
+        self.events = events
+
+    async def send_message(self, request):
+        for event in self.events:
+            yield event
+
+
+def remote_with(*events):
+    remote = RemoteA2AAgent(URL)
+    remote._client = FakeClient(*events)
+    return remote
+
+
+def artifact(artifact_id, text):
+    return Artifact(artifact_id=artifact_id, parts=[new_text_part(text)])
+
+
+def status(state, text=None):
+    if text is None:
+        return TaskStatus(state=state)
+    return TaskStatus(state=state, message=new_text_message(text, role=Role.ROLE_AGENT))
+
+
+async def test_replaced_artifact_keeps_only_final_version():
+    def update(text, append):
+        return StreamResponse(artifact_update=TaskArtifactUpdateEvent(
+            task_id="t", context_id="c", artifact=artifact("a", text), append=append))
+
+    remote = remote_with(update("draft", False), update("Final", False), update(" answer", True),
+                         StreamResponse(status_update=TaskStatusUpdateEvent(
+                             task_id="t", context_id="c", status=status(TaskState.TASK_STATE_COMPLETED))))
+    response = await remote.generate_response("hi")
+
+    assert response.content == "Final answer"
+
+
+async def test_non_streaming_input_required_returns_artifact_and_question():
+    task = Task(id="t", context_id="c", artifacts=[artifact("a", "Partial plan")],
+                status=status(TaskState.TASK_STATE_INPUT_REQUIRED, "Which city?"))
+    remote = remote_with(StreamResponse(task=task))
+    response = await remote.generate_response("Plan a trip")
+
+    assert response.content == "Partial plan\nWhich city?"
+    assert remote._task_id == "t" and remote.context_id == "c"

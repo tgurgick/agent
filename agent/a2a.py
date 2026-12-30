@@ -8,7 +8,7 @@ import asyncio
 import re
 import uuid
 from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator, Iterable, Optional, Union
+from typing import Any, AsyncIterator, Dict, Iterable, List, Optional, Tuple, Union
 
 import httpx
 from a2a.client import Client, ClientConfig, create_client
@@ -39,6 +39,7 @@ from .base import AgentResponse, ChatAgent
 
 PROTOCOL_VERSION = "1.0"
 ANSWER_ARTIFACT = "answer"
+_STATUS_KEY = "status"
 
 _FAILED_STATES = {TaskState.TASK_STATE_FAILED, TaskState.TASK_STATE_REJECTED, TaskState.TASK_STATE_CANCELED}
 _INTERRUPTED_STATES = {TaskState.TASK_STATE_INPUT_REQUIRED, TaskState.TASK_STATE_AUTH_REQUIRED}
@@ -185,34 +186,50 @@ class RemoteA2AAgent:
         self._task_id = task_id if status.state in _INTERRUPTED_STATES else None
         return text
 
-    async def stream_response(self, prompt: str, **kwargs: Any) -> AsyncIterator[AgentResponse]:
+    async def _chunks(self, prompt: str) -> AsyncIterator[Tuple[str, str, bool]]:
+        """(key, text, append) for each piece of the answer. Pieces with the same key are parts
+        of one artifact; a piece with append=False replaces earlier pieces with its key."""
         client = await self._get_client()
         message = new_text_message(prompt, role=Role.ROLE_USER, context_id=self.context_id,
                                    task_id=self._task_id)
         streamed = False
         async for event in client.send_message(SendMessageRequest(message=message)):
             kind = event.WhichOneof("payload")
-            text = ""
+            chunks: List[Tuple[str, str, bool]] = []
             if kind == "message":
                 self.context_id = event.message.context_id or self.context_id
-                text = get_message_text(event.message, "")
+                chunks.append((event.message.message_id, get_message_text(event.message, ""), False))
             elif kind == "artifact_update":
-                text = get_artifact_text(event.artifact_update.artifact, "")
+                artifact, append = event.artifact_update.artifact, event.artifact_update.append
+                chunks.append((artifact.artifact_id, get_artifact_text(artifact, ""), append))
             elif kind == "status_update":
-                status_text = self._track(event.status_update.status, event.status_update.task_id)
-                if event.status_update.status.state in _INTERRUPTED_STATES:
-                    text = status_text
+                status = event.status_update.status
+                status_text = self._track(status, event.status_update.task_id)
+                if status.state in _INTERRUPTED_STATES:
+                    chunks.append((_STATUS_KEY, status_text, False))
             elif kind == "task":
                 task = event.task
                 self.context_id = task.context_id or self.context_id
                 status_text = self._track(task.status, task.id)
                 if not streamed:
-                    text = "".join(get_artifact_text(a, "") for a in task.artifacts) or (
-                        status_text if task.status.state != TaskState.TASK_STATE_WORKING else "")
-            if text:
-                streamed = True
-                yield AgentResponse(content=text, metadata={"context_id": self.context_id})
+                    chunks.extend((a.artifact_id, get_artifact_text(a, ""), False) for a in task.artifacts)
+                    if task.status.state in _INTERRUPTED_STATES or (
+                            not task.artifacts and task.status.state != TaskState.TASK_STATE_WORKING):
+                        chunks.append((_STATUS_KEY, status_text, False))
+            for chunk in chunks:
+                if chunk[1]:
+                    streamed = True
+                    yield chunk
+
+    async def stream_response(self, prompt: str, **kwargs: Any) -> AsyncIterator[AgentResponse]:
+        """Stream the answer. A peer replacing an artifact it already sent shows up as new
+        chunks; `generate_response` returns only the final version."""
+        async for key, text, append in self._chunks(prompt):
+            yield AgentResponse(content=text, metadata={"context_id": self.context_id, "artifact_id": key,
+                                                        "append": append})
 
     async def generate_response(self, prompt: str, **kwargs: Any) -> AgentResponse:
-        parts = [chunk.content async for chunk in self.stream_response(prompt, **kwargs)]
-        return AgentResponse(content="".join(parts), metadata={"context_id": self.context_id})
+        pieces: Dict[str, str] = {}
+        async for key, text, append in self._chunks(prompt):
+            pieces[key] = pieces.get(key, "") + text if append else text
+        return AgentResponse(content="\n".join(pieces.values()), metadata={"context_id": self.context_id})
