@@ -32,9 +32,11 @@ class AdkAgent:
         self.session_id: Optional[str] = None
         self._lock = asyncio.Lock()
 
+    def _session_key(self) -> dict:
+        return {"app_name": self.runner.app_name, "user_id": self.user_id}
+
     async def _ensure_session(self) -> str:
-        sessions = self.runner.session_service
-        key = {"app_name": self.runner.app_name, "user_id": self.user_id}
+        sessions, key = self.runner.session_service, self._session_key()
         if self.session_id is None:
             self.session_id = (await sessions.create_session(**key)).id
         elif await sessions.get_session(**key, session_id=self.session_id) is None:
@@ -43,13 +45,17 @@ class AdkAgent:
 
     @asynccontextmanager
     async def conversation(self, context_id: Optional[str] = None) -> AsyncIterator["AdkAgent"]:
-        """Use the ADK session `context_id` (a new one when None) for turns inside."""
+        """Use the ADK session `context_id` for turns inside. When None, a new session is used
+        and deleted afterwards."""
         async with self._lock:
             saved = self.session_id
             self.session_id = context_id
             try:
                 yield self
             finally:
+                if context_id is None and self.session_id is not None:
+                    await self.runner.session_service.delete_session(
+                        **self._session_key(), session_id=self.session_id)
                 self.session_id = saved
 
     async def stream_response(self, prompt: str, **kwargs: Any) -> AsyncIterator[AgentResponse]:

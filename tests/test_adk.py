@@ -43,6 +43,8 @@ async def test_adk_agent_streams_without_duplicating_final_event():
     assert len(chunks) == 2 and "".join(chunks) == "echo hi (1 user turns)"
     assert second.content == "echo again (2 user turns)"
     assert fresh.content == "echo new (1 user turns)"
+    sessions = await agent.runner.session_service.list_sessions(app_name="echo_agent", user_id="user")
+    assert [s.id for s in sessions.sessions] == [agent.session_id]
 
 
 async def test_our_client_calls_adk_agent_served_with_to_a2a():
