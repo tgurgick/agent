@@ -56,12 +56,19 @@ async def test_failed_call_rolls_back_history():
     assert [m.content for m in agent.conversation_history] == ["one", "first"]
 
 
-async def test_max_tool_rounds():
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_max_tool_rounds_limits_tool_executions(streaming):
+    executions = []
     agent = ScriptedAgent([AgentResponse(content="", tool_calls=[call()])] * 3, max_tool_rounds=2)
-    agent.register_tool(add_tool())
+    agent.register_tool(Tool(name="add", description="", parameters={},
+                             function=lambda a, b: executions.append((a, b))))
 
     with pytest.raises(MaxToolRoundsExceeded):
-        await agent.generate_response("loop forever")
+        if streaming:
+            [c async for c in agent.stream_response("loop forever")]
+        else:
+            await agent.generate_response("loop forever")
+    assert len(executions) == 2
     assert agent.conversation_history == []
 
 

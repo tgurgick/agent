@@ -116,21 +116,25 @@ class BaseAgent(ABC):
         results = [await self._execute_tool_call(tc) for tc in tool_calls]
         self.add_message("tool", "", tool_results=results)
 
+    def _check_tool_round(self, round_: int) -> None:
+        if round_ >= self.max_tool_rounds:
+            raise MaxToolRoundsExceeded(f"Exceeded max_tool_rounds={self.max_tool_rounds}")
+
     async def generate_response(self, prompt: str, **kwargs) -> AgentResponse:
         """Generate a response, executing any requested tools until the model answers."""
         checkpoint = len(self.conversation_history)
         self.add_message("user", prompt)
         executed: List[ToolCall] = []
         try:
-            for _ in range(self.max_tool_rounds + 1):
+            for round_ in range(self.max_tool_rounds + 1):
                 response = await self._complete(**kwargs)
                 if not response.tool_calls:
                     self.add_message("assistant", response.content)
                     response.tool_calls = executed or None
                     return response
+                self._check_tool_round(round_)
                 executed.extend(response.tool_calls)
                 await self._run_tool_calls(response.content, response.tool_calls)
-            raise MaxToolRoundsExceeded(f"Exceeded max_tool_rounds={self.max_tool_rounds}")
         except BaseException:
             del self.conversation_history[checkpoint:]
             raise
@@ -140,7 +144,7 @@ class BaseAgent(ABC):
         checkpoint = len(self.conversation_history)
         self.add_message("user", prompt)
         try:
-            for _ in range(self.max_tool_rounds + 1):
+            for round_ in range(self.max_tool_rounds + 1):
                 parts: List[str] = []
                 tool_calls: List[ToolCall] = []
                 async for chunk in self._stream(**kwargs):
@@ -153,8 +157,8 @@ class BaseAgent(ABC):
                 if not tool_calls:
                     self.add_message("assistant", content)
                     return
+                self._check_tool_round(round_)
                 await self._run_tool_calls(content, tool_calls)
-            raise MaxToolRoundsExceeded(f"Exceeded max_tool_rounds={self.max_tool_rounds}")
         except BaseException:
             del self.conversation_history[checkpoint:]
             raise
