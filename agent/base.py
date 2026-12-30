@@ -1,6 +1,7 @@
 import inspect
 import json
 from abc import ABC, abstractmethod
+from contextlib import aclosing
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional
 
 from pydantic import BaseModel
@@ -147,12 +148,13 @@ class BaseAgent(ABC):
             for round_ in range(self.max_tool_rounds + 1):
                 parts: List[str] = []
                 tool_calls: List[ToolCall] = []
-                async for chunk in self._stream(**kwargs):
-                    if chunk.tool_calls:
-                        tool_calls.extend(chunk.tool_calls)
-                    if chunk.content:
-                        parts.append(chunk.content)
-                        yield chunk
+                async with aclosing(self._stream(**kwargs)) as chunks:
+                    async for chunk in chunks:
+                        if chunk.tool_calls:
+                            tool_calls.extend(chunk.tool_calls)
+                        if chunk.content:
+                            parts.append(chunk.content)
+                            yield chunk
                 content = "".join(parts)
                 if not tool_calls:
                     self.add_message("assistant", content)

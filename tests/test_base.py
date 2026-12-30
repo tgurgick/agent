@@ -84,3 +84,23 @@ async def test_stream_response_runs_tools_and_records_history():
     assert "".join(chunks) == "Let me check. It is 5 "
     assert [m.role for m in agent.conversation_history] == ["user", "assistant", "tool", "assistant"]
     assert agent.conversation_history[1].content == "Let me check. "
+
+
+async def test_closing_stream_early_closes_provider_stream():
+    closed = []
+
+    class Agent(ScriptedAgent):
+        async def _stream(self, **kwargs):
+            try:
+                yield AgentResponse(content="a")
+                yield AgentResponse(content="b")
+            finally:
+                closed.append(True)
+
+    agent = Agent([])
+    stream = agent.stream_response("hi")
+    assert (await stream.__anext__()).content == "a"
+    await stream.aclose()
+
+    assert closed == [True]
+    assert agent.conversation_history == []
