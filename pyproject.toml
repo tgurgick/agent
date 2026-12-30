@@ -4,10 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent"
-version = "0.2.0"
-description = "Unified async interface for OpenAI, Anthropic and AWS Bedrock models, with tool calling and agent-to-agent messaging."
+version = "0.3.0"
+description = "Unified async interface for OpenAI, Anthropic and AWS Bedrock models, with tool calling, MCP, A2A and Google ADK support."
 readme = "README.md"
 requires-python = ">=3.10"
+license = { file = "LICENSE" }
 dependencies = [
     "openai>=1.40",
     "anthropic>=0.40",

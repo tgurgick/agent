@@ -1,3 +1,4 @@
+"""Tool calling with OpenAI and Anthropic. Needs OPENAI_API_KEY and ANTHROPIC_API_KEY in .env."""
 import ast
 import asyncio
 import operator
