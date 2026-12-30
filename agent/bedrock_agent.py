@@ -4,7 +4,7 @@ from typing import Any, AsyncIterator, Dict, List
 import boto3
 from botocore.config import Config
 
-from .base import AgentResponse, BaseAgent, ToolCall, parse_tool_arguments
+from .base import AgentResponse, BaseAgent, ToolCall, close_stream, parse_tool_arguments
 
 _END = object()
 
@@ -88,20 +88,23 @@ class BedrockAgent(BaseAgent):
         response = await asyncio.to_thread(self.client.converse_stream, **self._request(**kwargs))
         events = iter(response["stream"])
         pending: Dict[int, Dict[str, str]] = {}
-        while (event := await asyncio.to_thread(next, events, _END)) is not _END:
-            if "contentBlockStart" in event:
-                start = event["contentBlockStart"]
-                tool_use = start.get("start", {}).get("toolUse")
-                if tool_use:
-                    pending[start["contentBlockIndex"]] = {
-                        "id": tool_use["toolUseId"], "name": tool_use["name"], "arguments": ""}
-            elif "contentBlockDelta" in event:
-                block = event["contentBlockDelta"]
-                delta = block["delta"]
-                if delta.get("text"):
-                    yield AgentResponse(content=delta["text"], metadata={"model": self.model_name})
-                elif "toolUse" in delta:
-                    pending[block["contentBlockIndex"]]["arguments"] += delta["toolUse"].get("input", "")
+        try:
+            while (event := await asyncio.to_thread(next, events, _END)) is not _END:
+                if "contentBlockStart" in event:
+                    start = event["contentBlockStart"]
+                    tool_use = start.get("start", {}).get("toolUse")
+                    if tool_use:
+                        pending[start["contentBlockIndex"]] = {
+                            "id": tool_use["toolUseId"], "name": tool_use["name"], "arguments": ""}
+                elif "contentBlockDelta" in event:
+                    block = event["contentBlockDelta"]
+                    delta = block["delta"]
+                    if delta.get("text"):
+                        yield AgentResponse(content=delta["text"], metadata={"model": self.model_name})
+                    elif "toolUse" in delta:
+                        pending[block["contentBlockIndex"]]["arguments"] += delta["toolUse"].get("input", "")
+        finally:
+            await close_stream(response["stream"])
         if pending:
             yield AgentResponse(
                 content="",

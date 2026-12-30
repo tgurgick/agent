@@ -2,7 +2,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional
 
 import anthropic
 
-from .base import AgentResponse, BaseAgent, ToolCall, parse_tool_arguments
+from .base import AgentResponse, BaseAgent, ToolCall, close_stream, parse_tool_arguments
 
 
 class AnthropicAgent(BaseAgent):
@@ -83,15 +83,18 @@ class AnthropicAgent(BaseAgent):
     async def _stream(self, **kwargs) -> AsyncIterator[AgentResponse]:
         stream = await self.client.messages.create(**self._request(**kwargs), stream=True)
         pending: Dict[int, Dict[str, str]] = {}
-        async for event in stream:
-            if event.type == "content_block_start" and event.content_block.type == "tool_use":
-                pending[event.index] = {"id": event.content_block.id,
-                                        "name": event.content_block.name, "arguments": ""}
-            elif event.type == "content_block_delta":
-                if event.delta.type == "text_delta":
-                    yield AgentResponse(content=event.delta.text, metadata={"model": self.model_name})
-                elif event.delta.type == "input_json_delta":
-                    pending[event.index]["arguments"] += event.delta.partial_json
+        try:
+            async for event in stream:
+                if event.type == "content_block_start" and event.content_block.type == "tool_use":
+                    pending[event.index] = {"id": event.content_block.id,
+                                            "name": event.content_block.name, "arguments": ""}
+                elif event.type == "content_block_delta":
+                    if event.delta.type == "text_delta":
+                        yield AgentResponse(content=event.delta.text, metadata={"model": self.model_name})
+                    elif event.delta.type == "input_json_delta":
+                        pending[event.index]["arguments"] += event.delta.partial_json
+        finally:
+            await close_stream(stream)
         if pending:
             yield AgentResponse(
                 content="",

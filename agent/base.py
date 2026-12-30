@@ -55,6 +55,15 @@ def parse_tool_arguments(raw: Optional[str]) -> Dict[str, Any]:
     return json.loads(raw) if raw else {}
 
 
+async def close_stream(stream: Any) -> None:
+    """Close a provider stream, so stopping early does not leave its connection open."""
+    close = getattr(stream, "aclose", None) or getattr(stream, "close", None)
+    if close is not None:
+        result = close()
+        if inspect.isawaitable(result):
+            await result
+
+
 class MaxToolRoundsExceeded(RuntimeError):
     """Raised when the model keeps requesting tools beyond `max_tool_rounds`."""
 

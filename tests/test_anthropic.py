@@ -1,5 +1,7 @@
+from contextlib import aclosing
+
 from agent.anthropic_agent import AnthropicAgent
-from tests.conftest import add_tool, aiter_of, ns
+from tests.conftest import ClosableStream, add_tool, aiter_of, ns
 
 
 class FakeMessages:
@@ -80,3 +82,17 @@ async def test_stream_text_and_tool_use():
 
     assert chunks == ["four"]
     assert agent.conversation_history[2].tool_results[0].content == "4"
+
+
+async def test_stopping_stream_early_closes_provider_stream():
+    stream = ClosableStream([
+        ns(type="content_block_delta", index=0, delta=ns(type="text_delta", text="a")),
+        ns(type="content_block_delta", index=0, delta=ns(type="text_delta", text="b")),
+    ])
+    agent, _ = make_agent([stream])
+
+    async with aclosing(agent.stream_response("go")) as chunks:
+        async for _ in chunks:
+            break
+
+    assert stream.closed

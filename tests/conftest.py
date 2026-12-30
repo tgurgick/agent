@@ -13,6 +13,20 @@ async def aiter_of(items: List[Any]) -> AsyncIterator[Any]:
         yield item
 
 
+class ClosableStream:
+    """A provider stream that records whether the agent closed it."""
+
+    def __init__(self, items: List[Any]):
+        self.items = items
+        self.closed = False
+
+    def __aiter__(self):
+        return aiter_of(self.items)
+
+    async def close(self):
+        self.closed = True
+
+
 class ScriptedAgent(BaseAgent):
     """BaseAgent whose model calls return pre-scripted responses."""
 
