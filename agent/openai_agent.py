@@ -1,199 +1,102 @@
-from typing import Dict, Any, Optional, List
 import json
+from typing import Any, AsyncIterator, Dict, List, Optional
+
 from openai import AsyncOpenAI
-from .base import BaseAgent, AgentResponse, Message, Tool, ToolCall, ToolResult
+
+from .base import AgentResponse, BaseAgent, ToolCall, parse_tool_arguments
+
 
 class OpenAIAgent(BaseAgent):
-    """Agent implementation for OpenAI models."""
-    
-    def __init__(self, model_name: str, api_key: Optional[str] = None, **kwargs):
+    """Agent implementation for OpenAI chat completion models."""
+
+    def __init__(self, model_name: str, api_key: Optional[str] = None,
+                 client: Optional[AsyncOpenAI] = None, **kwargs):
         super().__init__(model_name, **kwargs)
-        self.client = AsyncOpenAI(api_key=api_key)
-        
+        self.client = client or AsyncOpenAI(api_key=api_key)
+
     def _format_tools(self) -> List[Dict[str, Any]]:
-        """Format tools for OpenAI API."""
         return [
             {
                 "type": "function",
                 "function": {
                     "name": tool.name,
                     "description": tool.description,
-                    "parameters": tool.parameters
-                }
+                    "parameters": tool.parameters,
+                },
             }
             for tool in self.tools.values()
         ]
-        
-    async def generate_response(self, prompt: str, **kwargs) -> AgentResponse:
-        """Generate a response using OpenAI's API."""
-        self.add_message("user", prompt)
-        
-        messages = []
+
+    def _format_messages(self) -> List[Dict[str, Any]]:
+        messages: List[Dict[str, Any]] = []
+        if self.system_prompt:
+            messages.append({"role": "system", "content": self.system_prompt})
         for msg in self.conversation_history:
-            message = {"role": msg.role, "content": msg.content}
-            
+            if msg.tool_results:
+                messages.extend(
+                    {"role": "tool", "tool_call_id": r.tool_call_id, "content": r.content}
+                    for r in msg.tool_results
+                )
+                continue
+            message: Dict[str, Any] = {"role": msg.role, "content": msg.content}
             if msg.tool_calls:
                 message["tool_calls"] = [
                     {
                         "id": tc.id,
                         "type": "function",
-                        "function": {
-                            "name": tc.name,
-                            "arguments": json.dumps(tc.arguments)
-                        }
+                        "function": {"name": tc.name, "arguments": json.dumps(tc.arguments)},
                     }
                     for tc in msg.tool_calls
                 ]
-            
-            if msg.tool_results:
-                message["tool_call_id"] = msg.tool_results[0].tool_call_id
-                message["content"] = msg.tool_results[0].content
-            
             messages.append(message)
-        
-        tools = self._format_tools() if self.tools else None
-        
-        response = await self.client.chat.completions.create(
-            model=self.model_name,
-            messages=messages,
-            tools=tools,
-            **kwargs
-        )
-        
+        return messages
+
+    def _request(self, **kwargs) -> Dict[str, Any]:
+        request = {"model": self.model_name, "messages": self._format_messages(), **kwargs}
+        if self.tools:
+            request["tools"] = self._format_tools()
+        return request
+
+    async def _complete(self, **kwargs) -> AgentResponse:
+        response = await self.client.chat.completions.create(**self._request(**kwargs))
         message = response.choices[0].message
-        tool_calls = None
-        
-        if message.tool_calls:
-            tool_calls = [
-                ToolCall(
-                    id=tc.id,
-                    name=tc.function.name,
-                    arguments=json.loads(tc.function.arguments)
-                )
-                for tc in message.tool_calls
-            ]
-            
-            # Execute tool calls
-            tool_results = []
-            for tool_call in tool_calls:
-                result = await self._execute_tool_call(tool_call)
-                tool_results.append(result)
-            
-            # Add assistant message with tool calls
-            self.add_message(
-                "assistant",
-                message.content or "",
-                tool_calls=tool_calls
-            )
-            
-            # Add tool results
-            self.add_message(
-                "tool",
-                "",
-                tool_results=tool_results
-            )
-            
-            # Generate final response
-            final_response = await self.generate_response(
-                "Please provide a final response based on the tool results."
-            )
-            return final_response
-        
-        self.add_message("assistant", message.content or "")
-        
+        tool_calls = [
+            ToolCall(id=tc.id, name=tc.function.name,
+                     arguments=parse_tool_arguments(tc.function.arguments))
+            for tc in message.tool_calls or []
+        ]
         return AgentResponse(
             content=message.content or "",
             metadata={
                 "model": self.model_name,
-                "usage": response.usage.dict() if response.usage else None
+                "usage": response.usage.model_dump() if response.usage else None,
             },
-            tool_calls=tool_calls
+            tool_calls=tool_calls or None,
         )
-    
-    async def stream_response(self, prompt: str, **kwargs) -> AgentResponse:
-        """Stream a response using OpenAI's API."""
-        self.add_message("user", prompt)
-        
-        messages = []
-        for msg in self.conversation_history:
-            message = {"role": msg.role, "content": msg.content}
-            
-            if msg.tool_calls:
-                message["tool_calls"] = [
-                    {
-                        "id": tc.id,
-                        "type": "function",
-                        "function": {
-                            "name": tc.name,
-                            "arguments": json.dumps(tc.arguments)
-                        }
-                    }
-                    for tc in msg.tool_calls
-                ]
-            
-            if msg.tool_results:
-                message["tool_call_id"] = msg.tool_results[0].tool_call_id
-                message["content"] = msg.tool_results[0].content
-            
-            messages.append(message)
-        
-        tools = self._format_tools() if self.tools else None
-        
-        stream = await self.client.chat.completions.create(
-            model=self.model_name,
-            messages=messages,
-            tools=tools,
-            stream=True,
-            **kwargs
-        )
-        
-        collected_content = []
-        tool_calls = []
-        
+
+    async def _stream(self, **kwargs) -> AsyncIterator[AgentResponse]:
+        stream = await self.client.chat.completions.create(**self._request(**kwargs), stream=True)
+        pending: Dict[int, Dict[str, str]] = {}
         async for chunk in stream:
-            if chunk.choices[0].delta.content:
-                content = chunk.choices[0].delta.content
-                collected_content.append(content)
-                yield AgentResponse(
-                    content=content,
-                    metadata={"model": self.model_name}
-                )
-            
-            if chunk.choices[0].delta.tool_calls:
-                tool_call = chunk.choices[0].delta.tool_calls[0]
-                if tool_call.id:
-                    tool_calls.append(ToolCall(
-                        id=tool_call.id,
-                        name=tool_call.function.name,
-                        arguments=json.loads(tool_call.function.arguments)
-                    ))
-        
-        if tool_calls:
-            # Execute tool calls
-            tool_results = []
-            for tool_call in tool_calls:
-                result = await self._execute_tool_call(tool_call)
-                tool_results.append(result)
-            
-            # Add assistant message with tool calls
-            self.add_message(
-                "assistant",
-                "".join(collected_content),
-                tool_calls=tool_calls
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta
+            if delta.content:
+                yield AgentResponse(content=delta.content, metadata={"model": self.model_name})
+            for tc in delta.tool_calls or []:
+                entry = pending.setdefault(tc.index, {"id": "", "name": "", "arguments": ""})
+                if tc.id:
+                    entry["id"] = tc.id
+                if tc.function and tc.function.name:
+                    entry["name"] += tc.function.name
+                if tc.function and tc.function.arguments:
+                    entry["arguments"] += tc.function.arguments
+        if pending:
+            yield AgentResponse(
+                content="",
+                metadata={"model": self.model_name},
+                tool_calls=[
+                    ToolCall(id=e["id"], name=e["name"], arguments=parse_tool_arguments(e["arguments"]))
+                    for _, e in sorted(pending.items())
+                ],
             )
-            
-            # Add tool results
-            self.add_message(
-                "tool",
-                "",
-                tool_results=tool_results
-            )
-            
-            # Generate final response
-            async for chunk in self.stream_response(
-                "Please provide a final response based on the tool results."
-            ):
-                yield chunk
-        else:
-            full_content = "".join(collected_content)
-            self.add_message("assistant", full_content) 

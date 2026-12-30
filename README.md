@@ -15,9 +15,9 @@ A flexible and extensible framework for working with various language models. Cu
 ## Installation
 
 1. Clone the repository
-2. Install dependencies:
+2. Install the package (Python 3.10+):
 ```bash
-pip install -r requirements.txt
+pip install -e .            # or: pip install -e ".[dev]" for tests and linting
 ```
 
 3. Create a `.env` file with your API keys:
@@ -66,13 +66,13 @@ if __name__ == "__main__":
 ## Supported Providers
 
 ### OpenAI
-Supports all OpenAI chat completion models, including GPT-4 and GPT-3.5 series.
+Supports OpenAI chat completion models, with tool calling (including parallel tool calls) and streaming.
 
 ### Anthropic
-Supports all Claude models, including the latest Claude 3+ series.
+Supports Claude models via the Messages API, with tool calling and streaming. `max_tokens` defaults to 4096.
 
 ### AWS Bedrock
-Supports all available Bedrock models, including:
+Uses the Bedrock Converse API, so tool calling and streaming work the same way for every Converse-capable model, including:
 - Anthropic Claude models
 - Amazon Titan models
 - Mistral models
@@ -82,6 +82,8 @@ Supports all available Bedrock models, including:
 ## Advanced Features
 
 ### Model Control Protocol (MCP)
+
+Note: this is the framework's own message format and is unrelated to Anthropic's Model Context Protocol.
 
 MCP provides a standardized way for models to communicate with each other and with external systems. It defines several message types:
 
@@ -143,7 +145,7 @@ A2A enables direct communication between agents through a channel-based system:
    ```python
    agent = A2AAgent(
        agent_id="agent1",
-       model_name="your_model",
+       agent=OpenAIAgent("gpt-4o"),  # any BaseAgent
        channel=channel
    )
    ```
@@ -164,11 +166,16 @@ A2A enables direct communication between agents through a channel-based system:
        {"message": "Hello!"}
    )
    
-   # Broadcast
+   # Broadcast (not delivered back to the sender)
    await agent1.broadcast(
        {"announcement": "Important update!"}
    )
+
+   # Ask another agent and wait for its answer
+   response = await agent1.request("agent2", "What is the capital of France?", timeout=60)
    ```
+   Plain messages land in the receiver's `inbox`. `MCPControl` messages pause/resume/stop/start
+   an agent (requests are answered with an `MCPError` while paused or stopped) or reset its history.
 
 ### Tool Calling
 
@@ -189,7 +196,7 @@ The framework supports function calling capabilities:
            },
            "required": ["param1"]
        },
-       function=my_async_function
+       function=my_function  # sync or async
    )
    ```
 
@@ -202,16 +209,27 @@ The framework supports function calling capabilities:
    - Models can automatically use registered tools
    - Results are incorporated into responses
    - Supports both synchronous and streaming responses
+   - Tool errors are returned to the model instead of raised
+   - The loop stops after `max_tool_rounds` (default 5) and raises `MaxToolRoundsExceeded`
+   - If a call fails, the turn is removed from `conversation_history`
 
 ## Extending the Framework
 
 To add support for a new model:
 
 1. Create a new class that inherits from `BaseAgent`
-2. Implement the required methods:
-   - `generate_response()`
-   - `stream_response()`
-3. Add any model-specific configuration and handling
+2. Implement one model call over `self.conversation_history`:
+   - `_complete()`: return an `AgentResponse`, with `tool_calls` set if the model requested tools
+   - `_stream()`: yield text chunks as `AgentResponse`s, then a chunk with `tool_calls` if any
+3. `BaseAgent` runs the tool loop and manages history for both `generate_response()` and `stream_response()`
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+ruff check .
+pytest
+```
 
 ## License
 
