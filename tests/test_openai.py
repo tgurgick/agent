@@ -1,6 +1,8 @@
+from contextlib import aclosing
+
 from agent.base import Tool
 from agent.openai_agent import OpenAIAgent
-from tests.conftest import add_tool, aiter_of, ns
+from tests.conftest import ClosableStream, add_tool, aiter_of, ns
 
 
 class FakeCompletions:
@@ -81,3 +83,14 @@ async def test_stream_accumulates_fragmented_tool_arguments():
     assert chunks == ["done", "!"]
     results = agent.conversation_history[2].tool_results
     assert [(r.tool_call_id, r.content) for r in results] == [("a", "9"), ("b", "x")]
+
+
+async def test_stopping_stream_early_closes_provider_stream():
+    stream = ClosableStream([delta_chunk("a"), delta_chunk("b")])
+    agent, _ = make_agent([stream])
+
+    async with aclosing(agent.stream_response("go")) as chunks:
+        async for _ in chunks:
+            break
+
+    assert stream.closed

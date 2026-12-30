@@ -1,91 +1,86 @@
 # Agent Framework
 
-A flexible and extensible framework for working with various language models. Currently supports OpenAI, Anthropic, and AWS Bedrock models.
+A small async Python library that gives OpenAI, Anthropic and AWS Bedrock models one interface, with
+tool calling, streaming and per-conversation history. Agents can use MCP tools, talk to other agents over
+A2A, and interoperate with Google ADK agents, all through the official SDKs.
 
 ## Features
 
-- Unified interface for different language models
-- Support for conversation history
-- Streaming responses
-- Async/await support
-- Easy to extend for new models
-- Model Context Protocol (MCP) tools and servers via the official `mcp` SDK
-- Agent2Agent (A2A) servers and clients via the official `a2a-sdk`
-- Google Agent Development Kit (ADK) agents and A2A interop
+- One `generate_response` / `stream_response` interface for OpenAI, Anthropic and AWS Bedrock
+- Tool calling with sync or async Python functions, parallel tool calls and a bounded tool loop
+- Conversation history and system prompts, with separate histories per conversation
+- [Model Context Protocol](https://modelcontextprotocol.io) (spec 2026-07-28): use MCP server tools, or serve an agent as an MCP server
+- [Agent2Agent](https://a2a-protocol.org) (spec 1.0): serve an agent with an Agent Card, or call remote A2A agents
+- [Google ADK](https://google.github.io/adk-docs/) agents behind the same interface, with A2A interop both ways
 
 ## Installation
 
-1. Clone the repository
-2. Install the package (Python 3.10+):
+Requires Python 3.10+.
+
 ```bash
-pip install -e .            # core providers only
+git clone https://github.com/tgurgick/agent.git && cd agent
+pip install -e .            # OpenAI, Anthropic and Bedrock providers
 pip install -e ".[all]"     # plus MCP, A2A and ADK (or pick: ".[mcp]", ".[a2a]", ".[adk]")
-pip install -e ".[dev]"     # everything plus tests and linting
+pip install -e ".[dev]"     # everything, plus pytest and ruff
 ```
 
-3. Create a `.env` file with your API keys:
-```
-OPENAI_API_KEY=your_openai_api_key
-ANTHROPIC_API_KEY=your_anthropic_api_key
-GOOGLE_API_KEY=your_gemini_api_key  # for ADK agents on Gemini
-AWS_REGION=your_aws_region  # e.g., us-east-1
-```
+Copy `.env.example` to `.env` and fill in the keys for the providers you use. For Bedrock, AWS
+credentials can also come from `aws configure` or an IAM role.
 
-Note: For AWS Bedrock, you'll need to configure your AWS credentials using one of these methods:
-- AWS CLI: `aws configure`
-- Environment variables: `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`
-- IAM role (if running on AWS)
-
-## Usage
-
-Here's a basic example of how to use the framework:
+## Quick start
 
 ```python
 import asyncio
-from agent.bedrock_agent import BedrockAgent
+from agent.openai_agent import OpenAIAgent  # or AnthropicAgent, BedrockAgent
 
 async def main():
-    # Initialize the agent
-    agent = BedrockAgent(
-        model_name="anthropic.claude-3-sonnet-20240229-v1:0",
-        region_name="us-east-1"
-    )
-    
-    # Generate a response
-    response = await agent.generate_response(
-        "What is the meaning of life?"
-    )
+    agent = OpenAIAgent("gpt-4o", system_prompt="You are a concise assistant.")
+
+    response = await agent.generate_response("What is the meaning of life?")
     print(response.content)
-    
-    # Stream a response
-    async for chunk in agent.stream_response(
-        "Write a story about a robot."
-    ):
+
+    async for chunk in agent.stream_response("Now say it as a haiku."):
         print(chunk.content, end="", flush=True)
 
-if __name__ == "__main__":
-    asyncio.run(main())
+asyncio.run(main())
 ```
 
-## Supported Providers
+## Providers
 
-### OpenAI
-Supports OpenAI chat completion models, with tool calling (including parallel tool calls) and streaming.
+| Class | API | Notes |
+|---|---|---|
+| `agent.openai_agent.OpenAIAgent` | Chat Completions | Parallel tool calls; pass `client=` for Azure or compatible servers |
+| `agent.anthropic_agent.AnthropicAgent` | Messages | `max_tokens` defaults to 4096 |
+| `agent.bedrock_agent.BedrockAgent` | Converse / ConverseStream | Any Converse model (Claude, Llama, Mistral, Titan, Cohere, ...) |
 
-### Anthropic
-Supports Claude models via the Messages API, with tool calling and streaming. `max_tokens` defaults to 4096.
+Extra keyword arguments to `generate_response` / `stream_response` are passed to the provider request
+(e.g. `temperature`).
 
-### AWS Bedrock
-Uses the Bedrock Converse API, so tool calling and streaming work the same way for every Converse-capable model, including:
-- Anthropic Claude models
-- Amazon Titan models
-- Mistral models
-- Cohere models
-- Llama models
+## Tool calling
 
-## Advanced Features
+```python
+from agent import Tool
 
-### Model Context Protocol (MCP)
+def get_weather(city: str) -> str:          # sync or async
+    return f"Sunny in {city}"
+
+agent.register_tool(Tool(
+    name="get_weather",
+    description="Current weather for a city",
+    parameters={"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]},
+    function=get_weather,
+))
+response = await agent.generate_response("Weather in Oslo?")
+```
+
+- The agent runs requested tools and sends the results back until the model answers; streaming works the same way.
+- Tool errors are sent to the model instead of raised.
+- After `max_tool_rounds` (default 5) the agent raises `MaxToolRoundsExceeded`.
+- A failed turn is removed from `conversation_history`.
+- `agent_as_tool(other_agent, name, description)` lets one agent call another as a tool.
+- `async with agent.conversation("id"):` runs turns against a separate history for that id.
+
+## Model Context Protocol (MCP)
 
 Uses the official [`mcp`](https://pypi.org/project/mcp/) SDK and the 2026-07-28 MCP specification
 (older servers are negotiated automatically). Install with `pip install -e ".[mcp]"`.
@@ -110,7 +105,7 @@ server = create_mcp_server(agent, "research")
 server.run("streamable-http")            # or server.run("stdio")
 ```
 
-### Agent2Agent (A2A)
+## Agent2Agent (A2A)
 
 Uses the official [`a2a-sdk`](https://pypi.org/project/a2a-sdk/) and the A2A 1.0 specification.
 Install with `pip install -e ".[a2a]"`.
@@ -140,7 +135,7 @@ async with RemoteA2AAgent("http://localhost:9000") as geo:
 Agents in one process can talk over A2A without a network by passing
 `httpx.AsyncClient(transport=httpx.ASGITransport(app=app))` as `httpx_client`.
 
-### Google Agent Development Kit (ADK)
+## Google Agent Development Kit (ADK)
 
 Install with `pip install -e ".[adk]"`. `AdkAgent` runs an ADK agent behind the same interface,
 so it can be served over A2A or MCP and used as a tool:
@@ -157,51 +152,39 @@ ADK and this package interoperate over A2A in both directions: serve an ADK agen
 `to_a2a(...)` and call it with `RemoteA2AAgent`, or serve one of our agents with `create_a2a_app`
 and call it from ADK with `RemoteA2aAgent(name=..., agent_card=card_or_url)`.
 
-### Tool Calling
+## Examples
 
-The framework supports function calling capabilities:
+| File | Shows | Needs |
+|---|---|---|
+| `examples/providers.py` | OpenAI, Anthropic and Bedrock, plain and streaming | All provider keys |
+| `examples/tools.py` | Tool calling with OpenAI and Anthropic | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` |
+| `examples/protocols.py` | MCP tools, A2A delegation and an optional ADK agent in one process | `OPENAI_API_KEY` (`GOOGLE_API_KEY` for ADK) |
 
-1. **Tool Definition**:
-   ```python
-   tool = Tool(
-       name="my_tool",
-       description="Tool description",
-       parameters={
-           "type": "object",
-           "properties": {
-               "param1": {
-                   "type": "string",
-                   "description": "Parameter description"
-               }
-           },
-           "required": ["param1"]
-       },
-       function=my_function  # sync or async
-   )
-   ```
+Run them from the repo root, e.g. `python examples/tools.py`.
 
-2. **Tool Registration**:
-   ```python
-   agent.register_tool(tool)
-   ```
+## Project layout
 
-3. **Automatic Tool Calling**:
-   - Models can automatically use registered tools
-   - Results are incorporated into responses
-   - Supports both synchronous and streaming responses
-   - Tool errors are returned to the model instead of raised
-   - The loop stops after `max_tool_rounds` (default 5) and raises `MaxToolRoundsExceeded`
-   - If a call fails, the turn is removed from `conversation_history`
+```
+agent/
+  base.py              BaseAgent, Tool, tool loop, conversations, agent_as_tool
+  openai_agent.py      OpenAI provider
+  anthropic_agent.py   Anthropic provider
+  bedrock_agent.py     AWS Bedrock provider
+  mcp.py               MCP client toolset and server   (extra: mcp)
+  a2a.py               A2A server and remote agent     (extra: a2a)
+  adk.py               Google ADK adapter              (extra: adk)
+examples/              Runnable examples (need API keys)
+tests/                 Offline tests with fake clients, in-process servers and a fake ADK model
+```
 
-## Extending the Framework
+## Adding a provider
 
-To add support for a new model:
+Subclass `BaseAgent` and implement one model call over `self.conversation_history`:
 
-1. Create a new class that inherits from `BaseAgent`
-2. Implement one model call over `self.conversation_history`:
-   - `_complete()`: return an `AgentResponse`, with `tool_calls` set if the model requested tools
-   - `_stream()`: yield text chunks as `AgentResponse`s, then a chunk with `tool_calls` if any
-3. `BaseAgent` runs the tool loop and manages history for both `generate_response()` and `stream_response()`
+- `_complete()`: return an `AgentResponse`, with `tool_calls` set if the model requested tools.
+- `_stream()`: yield text chunks as `AgentResponse`s, then one chunk with `tool_calls` if any.
+
+`BaseAgent` handles the tool loop, history and rollback for both `generate_response()` and `stream_response()`.
 
 ## Development
 
@@ -211,6 +194,8 @@ ruff check .
 pytest
 ```
 
+The tests need no API keys or network access. CI runs them on Python 3.10–3.13.
+
 ## License
 
-MIT 
+MIT, see [LICENSE](LICENSE).

@@ -1,3 +1,4 @@
+from contextlib import aclosing
 from unittest.mock import MagicMock
 
 from agent.bedrock_agent import BedrockAgent
@@ -48,3 +49,20 @@ async def test_converse_stream():
     assert chunks == ["Hel", "lo"]
     assert agent.conversation_history[-1].content == "Hello"
     assert "toolConfig" not in client.converse_stream.call_args.kwargs
+
+
+async def test_stopping_stream_early_closes_event_stream():
+    events = MagicMock()
+    events.__iter__.return_value = iter([
+        {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"text": "a"}}},
+        {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"text": "b"}}},
+    ])
+    client = MagicMock()
+    client.converse_stream.return_value = {"stream": events}
+    agent = BedrockAgent("meta.llama-test", client=client)
+
+    async with aclosing(agent.stream_response("hi")) as chunks:
+        async for _ in chunks:
+            break
+
+    events.close.assert_called_once()

@@ -88,20 +88,26 @@ class BedrockAgent(BaseAgent):
         response = await asyncio.to_thread(self.client.converse_stream, **self._request(**kwargs))
         events = iter(response["stream"])
         pending: Dict[int, Dict[str, str]] = {}
-        while (event := await asyncio.to_thread(next, events, _END)) is not _END:
-            if "contentBlockStart" in event:
-                start = event["contentBlockStart"]
-                tool_use = start.get("start", {}).get("toolUse")
-                if tool_use:
-                    pending[start["contentBlockIndex"]] = {
-                        "id": tool_use["toolUseId"], "name": tool_use["name"], "arguments": ""}
-            elif "contentBlockDelta" in event:
-                block = event["contentBlockDelta"]
-                delta = block["delta"]
-                if delta.get("text"):
-                    yield AgentResponse(content=delta["text"], metadata={"model": self.model_name})
-                elif "toolUse" in delta:
-                    pending[block["contentBlockIndex"]]["arguments"] += delta["toolUse"].get("input", "")
+        try:
+            while (event := await asyncio.to_thread(next, events, _END)) is not _END:
+                if "contentBlockStart" in event:
+                    start = event["contentBlockStart"]
+                    tool_use = start.get("start", {}).get("toolUse")
+                    if tool_use:
+                        pending[start["contentBlockIndex"]] = {
+                            "id": tool_use["toolUseId"], "name": tool_use["name"], "arguments": ""}
+                elif "contentBlockDelta" in event:
+                    block = event["contentBlockDelta"]
+                    delta = block["delta"]
+                    if delta.get("text"):
+                        yield AgentResponse(content=delta["text"], metadata={"model": self.model_name})
+                    elif "toolUse" in delta:
+                        pending[block["contentBlockIndex"]]["arguments"] += delta["toolUse"].get("input", "")
+        finally:
+            # The blocking close runs in a thread, like the reads, so it cannot stall the event loop.
+            close = getattr(response["stream"], "close", None)
+            if close is not None:
+                await asyncio.to_thread(close)
         if pending:
             yield AgentResponse(
                 content="",

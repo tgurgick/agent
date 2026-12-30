@@ -3,7 +3,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional
 
 from openai import AsyncOpenAI
 
-from .base import AgentResponse, BaseAgent, ToolCall, parse_tool_arguments
+from .base import AgentResponse, BaseAgent, ToolCall, close_stream, parse_tool_arguments
 
 
 class OpenAIAgent(BaseAgent):
@@ -77,20 +77,23 @@ class OpenAIAgent(BaseAgent):
     async def _stream(self, **kwargs) -> AsyncIterator[AgentResponse]:
         stream = await self.client.chat.completions.create(**self._request(**kwargs), stream=True)
         pending: Dict[int, Dict[str, str]] = {}
-        async for chunk in stream:
-            if not chunk.choices:
-                continue
-            delta = chunk.choices[0].delta
-            if delta.content:
-                yield AgentResponse(content=delta.content, metadata={"model": self.model_name})
-            for tc in delta.tool_calls or []:
-                entry = pending.setdefault(tc.index, {"id": "", "name": "", "arguments": ""})
-                if tc.id:
-                    entry["id"] = tc.id
-                if tc.function and tc.function.name:
-                    entry["name"] += tc.function.name
-                if tc.function and tc.function.arguments:
-                    entry["arguments"] += tc.function.arguments
+        try:
+            async for chunk in stream:
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta
+                if delta.content:
+                    yield AgentResponse(content=delta.content, metadata={"model": self.model_name})
+                for tc in delta.tool_calls or []:
+                    entry = pending.setdefault(tc.index, {"id": "", "name": "", "arguments": ""})
+                    if tc.id:
+                        entry["id"] = tc.id
+                    if tc.function and tc.function.name:
+                        entry["name"] += tc.function.name
+                    if tc.function and tc.function.arguments:
+                        entry["arguments"] += tc.function.arguments
+        finally:
+            await close_stream(stream)
         if pending:
             yield AgentResponse(
                 content="",

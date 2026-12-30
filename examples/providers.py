@@ -1,3 +1,4 @@
+"""Plain and streaming responses from OpenAI, Anthropic and Bedrock. Needs all provider keys in .env."""
 import asyncio
 import os
 
